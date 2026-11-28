@@ -7,6 +7,9 @@ public enum AmbientColorMode
     Average,
     /// <summary>The average of only the coloured pixels: black, white and greys are set aside first.</summary>
     Selective,
+    /// <summary>The dominant vivid hue: coloured pixels vote by hue, weighted by how vivid they are, and
+    /// only the pixels near the winning hue are averaged, so green and blue never blend into cyan.</summary>
+    Vivid,
 }
 
 /// <summary>
@@ -63,7 +66,102 @@ public static class ColorAnalysis
         return (max - min) >= MinSaturation * max;              // saturation = (max - min) / max
     }
 
-    /// <summary>Picks the reduction for a mode; null only from <see cref="Selective"/>.</summary>
+    /// <summary>Hue buckets for <see cref="Vivid"/>: 24 buckets of 15 degrees.</summary>
+    public const int HueBins = 24;
+    /// <summary>Score multiplier for the hue the strip already shows, so two near-equal colours on screen
+    /// don't make the strip flip between them every frame.</summary>
+    public const double StickyBonus = 1.25;
+
+    /// <summary>
+    /// The dominant vivid colour, or null when nothing coloured is left (as <see cref="Selective"/>).
+    /// Every coloured pixel votes for its hue bucket with weight saturation^2 x value, so a strong colour
+    /// outvotes a large dull one. Each bucket is scored with half of each neighbour (hues straddling a
+    /// bucket edge still count together), the best bucket wins, and only pixels within one bucket of it
+    /// are averaged, by the same weights. Averaging a narrow band of hue keeps the result on that hue
+    /// instead of mixing distant colours (green grass and blue sky averaging to cyan).
+    /// <paramref name="previousHue"/> (0-360, the hue chosen last time) gets a small bonus so the choice is
+    /// stable; it is updated to the hue chosen now.
+    /// </summary>
+    public static RgbColor? Vivid(ReadOnlySpan<byte> bgra, ref double? previousHue)
+    {
+        Span<double> votes = stackalloc double[HueBins];
+        votes.Clear();
+        var any = false;
+        for (var i = 0; i + 3 < bgra.Length; i += 4)
+        {
+            byte pb = bgra[i], pg = bgra[i + 1], pr = bgra[i + 2];
+            if (!IsChromatic(pr, pg, pb)) continue;
+            var (bin, weight) = HueVote(pr, pg, pb);
+            votes[bin] += weight;
+            any = true;
+        }
+        if (!any) return null;
+
+        var stickyBin = previousHue is { } h ? (int)(h / (360d / HueBins)) % HueBins : -1;
+        int best = 0;
+        double bestScore = -1;
+        for (var bin = 0; bin < HueBins; bin++)
+        {
+            var score = votes[bin] + 0.5 * (votes[(bin + HueBins - 1) % HueBins] + votes[(bin + 1) % HueBins]);
+            if (BinDistance(bin, stickyBin) <= 1) score *= StickyBonus;
+            if (score > bestScore) { bestScore = score; best = bin; }
+        }
+
+        double r = 0, g = 0, b = 0, total = 0;
+        for (var i = 0; i + 3 < bgra.Length; i += 4)
+        {
+            byte pb = bgra[i], pg = bgra[i + 1], pr = bgra[i + 2];
+            if (!IsChromatic(pr, pg, pb)) continue;
+            var (bin, weight) = HueVote(pr, pg, pb);
+            if (BinDistance(bin, best) > 1) continue;
+            r += pr * weight; g += pg * weight; b += pb * weight; total += weight;
+        }
+        var color = new RgbColor((byte)Math.Round(r / total), (byte)Math.Round(g / total), (byte)Math.Round(b / total));
+        previousHue = color.ToHsv().Hue;
+        return color;
+    }
+
+    /// <summary>Stateless <see cref="Vivid(ReadOnlySpan{byte}, ref double?)"/>, for one-off use and tests.</summary>
+    public static RgbColor? Vivid(ReadOnlySpan<byte> bgra)
+    {
+        double? none = null;
+        return Vivid(bgra, ref none);
+    }
+
+    // Hue bucket and vividness weight (saturation^2 x value) of a pixel already known to be chromatic.
+    private static (int Bin, double Weight) HueVote(byte r, byte g, byte b)
+    {
+        int max = Math.Max(r, Math.Max(g, b));
+        int min = Math.Min(r, Math.Min(g, b));
+        double delta = max - min;
+        double hue;
+        if (max == r) hue = 60 * ((g - b) / delta);
+        else if (max == g) hue = 60 * ((b - r) / delta + 2);
+        else hue = 60 * ((r - g) / delta + 4);
+        if (hue < 0) hue += 360;
+        var bin = (int)(hue / (360d / HueBins)) % HueBins;
+        double saturation = delta / max, value = max / 255d;
+        return (bin, saturation * saturation * value);
+    }
+
+    // Circular distance between two hue buckets; a negative bucket means "none" and is never near.
+    private static int BinDistance(int a, int b)
+    {
+        if (a < 0 || b < 0) return int.MaxValue;
+        var d = Math.Abs(a - b) % HueBins;
+        return Math.Min(d, HueBins - d);
+    }
+
+    /// <summary>Picks the reduction for a mode; null only from <see cref="Selective"/> and <see cref="Vivid(ReadOnlySpan{byte})"/>.</summary>
     public static RgbColor? Reduce(ReadOnlySpan<byte> bgra, AmbientColorMode mode) =>
-        mode == AmbientColorMode.Selective ? Selective(bgra) : Average(bgra);
+        mode switch
+        {
+            AmbientColorMode.Selective => Selective(bgra),
+            AmbientColorMode.Vivid => Vivid(bgra),
+            _ => Average(bgra),
+        };
+
+    /// <summary>As <see cref="Reduce(ReadOnlySpan{byte}, AmbientColorMode)"/>, carrying vivid mode's last hue between calls.</summary>
+    public static RgbColor? Reduce(ReadOnlySpan<byte> bgra, AmbientColorMode mode, ref double? previousHue) =>
+        mode == AmbientColorMode.Vivid ? Vivid(bgra, ref previousHue) : Reduce(bgra, mode);
 }

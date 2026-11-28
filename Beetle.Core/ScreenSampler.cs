@@ -3,8 +3,8 @@ namespace Beetle.Core;
 /// <summary>One representative colour for whatever is on screen right now.</summary>
 public interface IScreenSampler : IDisposable
 {
-    /// <summary>The colour, or null when there is nothing to report: the grab failed, or selective
-    /// mode found only black, white and greys. Ambient mode holds its last colour on null.</summary>
+    /// <summary>The colour, or null when there is nothing to report: the grab failed, or selective or
+    /// vivid mode found only black, white and greys. Ambient mode holds its last colour on null.</summary>
     RgbColor? Sample();
 }
 
@@ -38,7 +38,7 @@ public interface IScreenGrab : IDisposable
 /// rotated display, a remote session that refuses duplication) it falls back to <see cref="GdiScreenGrab"/>.
 ///
 /// The image is fine enough (128x72) that a small coloured element survives the shrink as coloured
-/// pixels instead of being blended into the grey around it, which selective mode depends on.
+/// pixels instead of being blended into the grey around it, which selective and vivid modes depend on.
 /// </summary>
 public sealed class ScreenSampler : IScreenSampler
 {
@@ -53,6 +53,7 @@ public sealed class ScreenSampler : IScreenSampler
     private bool _hasPixels;
     private SampleRegion _region = SampleRegion.Full;
     private AmbientColorMode _mode = AmbientColorMode.Average;
+    private double? _vividHue; // vivid mode's last hue, so it doesn't flip between two near-equal colours
     private bool _disposed;
 
     /// <summary>The DXGI grab with a GDI fallback: what the app uses.</summary>
@@ -77,7 +78,7 @@ public sealed class ScreenSampler : IScreenSampler
     public AmbientColorMode Mode
     {
         get { lock (_gate) return _mode; }
-        set { lock (_gate) _mode = value; }
+        set { lock (_gate) { _mode = value; _vividHue = null; } }
     }
 
     /// <summary>True once the sampler has given up on the GPU grab and is using GDI.</summary>
@@ -102,7 +103,7 @@ public sealed class ScreenSampler : IScreenSampler
                 case GrabResult.Unchanged when _hasPixels: break;
                 default: return null;
             }
-            return ColorAnalysis.Reduce(_pixels, _mode); // both grabs hand back BGRA
+            return ColorAnalysis.Reduce(_pixels, _mode, ref _vividHue); // both grabs hand back BGRA
         }
     }
 

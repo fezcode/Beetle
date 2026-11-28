@@ -27,7 +27,9 @@ other Fezcode apps. No cloud, no account, no background service: just the app an
   - **Color mode**: **Average** follows everything in the sample area. **Selective** first sets
     aside black, white and greys and follows only the colours that are left, so a red logo on a
     white page lights the strip red rather than a washed-out pink. With no colour on screen at all,
-    the strip keeps its last colour.
+    the strip keeps its last colour. **Vivid** follows the strongest colour on screen: coloured
+    pixels vote by hue (vivid ones count most) and only the winning hue is averaged, so green
+    grass under a blue sky lights the strip green instead of blending toward cyan.
   - **Sample area**: follow the full screen, the center, an edge, or drag out any area you like.
   - **Colour boost**: brightens and saturates colourful parts of the screen so a dark red reads as
     red on the strip, while dark greys and black stay dark.
@@ -54,7 +56,7 @@ other Fezcode apps. No cloud, no account, no background service: just the app an
 
 ## Install
 
-Run `Beetle-Setup-0.1.3.exe`, attached to the [GitHub releases](https://github.com/fezcode/Beetle/releases).
+Run `Beetle-Setup-0.1.4.exe`, attached to the [GitHub releases](https://github.com/fezcode/Beetle/releases).
 It installs per user, offers Desktop and Start Menu shortcuts, and keeps your settings when you
 uninstall. Beetle is also listed in [Airlift](https://github.com/fezcode/Airlift).
 
@@ -87,7 +89,7 @@ Requires the .NET 10 SDK on Windows.
 .\build.ps1 -Run              # build and launch
 .\build.ps1 -Test             # build and run the tests
 .\build.ps1 -Test -Publish    # tests, then a framework-dependent dist/win-x64/desktop
-.\build-installer.ps1 -SkipBuild   # package dist/installer/Beetle-Setup-0.1.3.exe with Forge
+.\build-installer.ps1 -SkipBuild   # package dist/installer/Beetle-Setup-0.1.4.exe with Forge
 .\version.ps1                 # check the version is consistent everywhere
 ```
 
@@ -108,7 +110,8 @@ See [AGENTS.md](AGENTS.md) for the full release flow.
   few kilobytes, and a screen that hasn't changed costs nothing. Where duplication is unavailable it
   falls back to GDI (`GdiScreenGrab`). The colour is the plain
   average, or in selective mode the average of only the pixels with at least 25% saturation and 15%
-  brightness. `AmbientController` applies the colour
+  brightness, or in vivid mode the weighted average of only the pixels near the dominant hue
+  (24 hue buckets weighted by saturation² × value). `AmbientController` applies the colour
   boost, eases the strip toward each sample, and sends a frame only when the colour has moved
   enough to be worth a write.
 - **Music.** `LoopbackAudioSource` captures the default output device through WASAPI loopback (via

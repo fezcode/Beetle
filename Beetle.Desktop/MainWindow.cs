@@ -323,7 +323,7 @@ public sealed class MainWindow : Window
         _regionChips.Children.Add(pick);
     }
 
-    // Average follows everything on screen; Selective sets black, white and greys aside first.
+    // Average follows everything on screen; Selective sets black, white and greys aside first; Vivid follows the dominant vivid hue.
     private void BuildModeChips()
     {
         _modeChips.Children.Clear();
@@ -332,8 +332,11 @@ public sealed class MainWindow : Window
         ToolTip.SetTip(average, "Follow the average of everything in the sample area.");
         var selective = RegionChip("Selective", current == AmbientColorMode.Selective, () => SetColorMode(AmbientColorMode.Selective));
         ToolTip.SetTip(selective, "Ignore black, white and greys; follow only the colours that are left. With no colour on screen, the strip keeps its last colour.");
+        var vivid = RegionChip("Vivid", current == AmbientColorMode.Vivid, () => SetColorMode(AmbientColorMode.Vivid));
+        ToolTip.SetTip(vivid, "Follow the strongest, most vivid colour on screen. Black, white and greys are ignored, and different colours are never blended together.");
         _modeChips.Children.Add(average);
         _modeChips.Children.Add(selective);
+        _modeChips.Children.Add(vivid);
     }
 
     private void SetColorMode(AmbientColorMode mode)
@@ -343,9 +346,12 @@ public sealed class MainWindow : Window
         if (_sampler is not null) _sampler.Mode = mode; // takes effect on the next sample, even mid-run
         BuildModeChips();
         UpdateAmbientUi();
-        Notice(mode == AmbientColorMode.Selective
-            ? "Selective: following colours only; black, white and greys are ignored."
-            : "Average: following everything in the sample area.");
+        Notice(mode switch
+        {
+            AmbientColorMode.Selective => "Selective: following colours only; black, white and greys are ignored.",
+            AmbientColorMode.Vivid => "Vivid: following the strongest colour on screen; black, white and greys are ignored.",
+            _ => "Average: following everything in the sample area.",
+        });
     }
 
     private static Button RegionChip(string name, bool active, Action select)
@@ -801,13 +807,14 @@ public sealed class MainWindow : Window
             "Full screen" => "the whole screen",
             var preset => $"the {preset.ToLowerInvariant()} of the screen",
         };
-        var selective = _settings.ColorMode == AmbientColorMode.Selective;
-        _ambientNote.Text = (running, selective) switch
+        _ambientNote.Text = (running, _settings.ColorMode) switch
         {
-            (true, false) => $"Matching {area}. The colour picker is paused while this runs.",
-            (true, true) => $"Matching the colours in {area}, ignoring black, white and greys. The colour picker is paused while this runs.",
-            (false, false) => $"Continuously matches the strip to the average colour of {area}.",
-            (false, true) => $"Continuously matches the strip to the colours in {area}, ignoring black, white and greys.",
+            (true, AmbientColorMode.Selective) => $"Matching the colours in {area}, ignoring black, white and greys. The colour picker is paused while this runs.",
+            (true, AmbientColorMode.Vivid) => $"Matching the most vivid colour in {area}. The colour picker is paused while this runs.",
+            (true, _) => $"Matching {area}. The colour picker is paused while this runs.",
+            (false, AmbientColorMode.Selective) => $"Continuously matches the strip to the colours in {area}, ignoring black, white and greys.",
+            (false, AmbientColorMode.Vivid) => $"Continuously matches the strip to the most vivid colour in {area}, ignoring black, white and greys.",
+            (false, _) => $"Continuously matches the strip to the average colour of {area}.",
         };
         // Rainbow and music share this refresh: every effect pauses the colour picker and they exclude each other.
         var rainbow = IsRainbowRunning;

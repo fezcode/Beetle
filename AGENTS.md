@@ -136,7 +136,11 @@ These flows are adapted from Airlift's and clockt's `AGENTS.md`.
   `Selective`, which keeps only pixels with saturation >= 0.25 and value >= 0.15
   (dropping black, white and greys). Selective returns null when nothing coloured
   is left, and `AmbientController` then holds its current colour instead of easing
-  toward black. The 128x72 sample size exists so small coloured elements survive
+  toward black. `Vivid` keeps the same pixels, has them vote into 24 hue buckets
+  weighted by saturation^2 x value, picks the best bucket (neighbours count half,
+  last frame's hue gets a 1.25x sticky bonus held in `ScreenSampler`) and averages
+  only pixels within one bucket of it, so distant hues never blend (green + blue
+  sky must not become cyan); it also returns null on a colourless screen. The 128x72 sample size exists so small coloured elements survive
   the shrink; do not lower it without re-checking selective mode.
 - `ScreenSampler` grabs through `DxgiScreenGrab` (Desktop Duplication via the
   Vortice.Direct3D11 package): the GPU builds mips of the region and only the

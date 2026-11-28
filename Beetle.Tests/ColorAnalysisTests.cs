@@ -70,6 +70,57 @@ public class ColorAnalysisTests
         var page = Pixels((White, 9), (Red, 1));
         Assert.Equal(ColorAnalysis.Average(page), ColorAnalysis.Reduce(page, AmbientColorMode.Average));
         Assert.Equal(Red, ColorAnalysis.Reduce(page, AmbientColorMode.Selective));
+        Assert.Equal(Red, ColorAnalysis.Reduce(page, AmbientColorMode.Vivid));
+    }
+
+    private static readonly RgbColor Grass = new(60, 170, 50);
+    private static readonly RgbColor Sky = new(70, 130, 210);
+
+    [Fact]
+    public void Vivid_keeps_the_dominant_green_instead_of_blending_toward_blue()
+    {
+        // A landscape: mostly green, some blue sky, a white cloud and dark shadows.
+        var scene = Pixels((Grass, 60), (Sky, 30), (White, 20), (Black, 20));
+        var vivid = ColorAnalysis.Vivid(scene)!.Value;
+        Assert.Equal(Grass, vivid);
+        // Selective averages green and blue together and drifts toward cyan.
+        var selective = ColorAnalysis.Selective(scene)!.Value.ToHsv().Hue;
+        Assert.True(selective > 130, $"selective hue {selective:F0} should lean toward cyan");
+    }
+
+    [Fact]
+    public void Vivid_prefers_a_strong_colour_over_a_larger_dull_one()
+    {
+        var dullBlue = new RgbColor(90, 100, 130); // saturation ~0.31: coloured, but barely
+        var neonGreen = new RgbColor(20, 240, 60);
+        Assert.Equal(neonGreen, ColorAnalysis.Vivid(Pixels((dullBlue, 100), (neonGreen, 30))));
+    }
+
+    [Fact]
+    public void Vivid_averages_only_neighbouring_hues()
+    {
+        var green1 = new RgbColor(40, 200, 40);
+        var green2 = new RgbColor(80, 200, 40); // a slightly yellower green, one bucket away
+        var vivid = ColorAnalysis.Vivid(Pixels((green1, 10), (green2, 10), (Sky, 8)))!.Value;
+        Assert.Equal(new RgbColor(60, 200, 40), vivid);
+    }
+
+    [Fact]
+    public void Vivid_sticks_with_the_previous_hue_when_two_colours_are_close()
+    {
+        var scene = Pixels((Grass, 50), (Sky, 55));
+        double? hue = null;
+        Assert.Equal(Sky, ColorAnalysis.Vivid(scene, ref hue));
+        hue = Grass.ToHsv().Hue; // the strip was green a moment ago
+        Assert.Equal(Grass, ColorAnalysis.Vivid(scene, ref hue));
+        Assert.Equal(Grass.ToHsv().Hue, hue!.Value, 3);
+    }
+
+    [Fact]
+    public void Vivid_reports_nothing_for_a_screen_without_colour()
+    {
+        Assert.Null(ColorAnalysis.Vivid(Pixels((White, 10), (Black, 10), (Grey, 10))));
+        Assert.Null(ColorAnalysis.Vivid([]));
     }
 
     [Fact]
@@ -77,6 +128,7 @@ public class ColorAnalysisTests
     {
         Assert.Equal(AmbientColorMode.Average, new AppSettings().ColorMode);
         Assert.Equal(AmbientColorMode.Selective, new AppSettings { ColorMode = AmbientColorMode.Selective }.ColorMode);
+        Assert.Equal(AmbientColorMode.Vivid, new AppSettings { AmbientMode = "Vivid" }.ColorMode);
         Assert.Equal(AmbientColorMode.Average, new AppSettings { AmbientMode = "nonsense" }.ColorMode);
     }
 }

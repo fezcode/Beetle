@@ -24,7 +24,7 @@ public sealed class AppSettings
         MusicPalette.Select(hex => RgbColor.TryParseHex(hex, out var c) ? (RgbColor?)c : null).OfType<RgbColor>().ToList();
     /// <summary>Seconds per rainbow cycle, 3-60.</summary>
     public double RainbowCycleSeconds { get; set; } = 10;
-    /// <summary>Ambient colour mode, stored by name ("Average" or "Selective") so the file stays readable.</summary>
+    /// <summary>Ambient colour mode, stored by name ("Average", "Selective" or "Vivid") so the file stays readable.</summary>
     public string AmbientMode { get; set; } = nameof(AmbientColorMode.Average);
 
     [JsonIgnore]
