@@ -8,6 +8,7 @@ namespace Beetle.Core;
 public sealed class AppSettings
 {
     public string? LastDeviceName { get; set; }
+    /// <summary>A Windows device id for a paired ELK-BLEDOM, or "wiz:" and the MAC for a WiZ strip.</summary>
     public string? LastDeviceId { get; set; }
     public string ColorHex { get; set; } = "#66CCFF";
     public int Brightness { get; set; } = 100;

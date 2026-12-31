@@ -1,7 +1,7 @@
 namespace Beetle.Core;
 
 /// <summary>
-/// The one thing the rest of Beetle needs from a strip: push a raw frame at it. Keeping this
+/// The one thing the ELK-BLEDOM driver needs from Bluetooth: push a raw frame at the strip. Keeping this
 /// behind an interface lets the controllers and their tests run without any Bluetooth hardware.
 /// </summary>
 public interface ILedTransport

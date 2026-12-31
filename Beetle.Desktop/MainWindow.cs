@@ -16,23 +16,27 @@ public sealed class MainWindow : Window
 {
     private readonly SettingsStore _store;
     private readonly AppSettings _settings;
-    private readonly BleStrip _ble = new();
+    private readonly StripHub _hub = new();
     private readonly StripController _strip;
     private ScreenSampler? _sampler;
     private AmbientController? _ambient;
     private RainbowController? _rainbow;
     private MusicController? _music;
+    private FireworksController? _fireworks;
     private LoopbackAudioSource? _audio;
 
     private RgbColor _color;
-    private IReadOnlyList<BleDeviceInfo> _devices = [];
-    private BleDeviceInfo? _selected;
+    private IReadOnlyList<StripDevice> _devices = [];
+    private StripDevice? _selected;
     private bool _scanning;
+    private bool _leaving;          // the user asked to disconnect, as opposed to the strip going away
+    private bool _showingReported;  // the brightness slider is following the strip, not the user
     private DateTime _lastColorSend, _lastBrightnessSend;
 
     // Rebuilt by Compose() on every theme change; the model above is the source of truth.
     private Ellipse _statusDot = new();
     private TextBlock _statusText = Ui.MutedText("");
+    private TextBlock _stripDetail = Ui.MutedText("");
     private ComboBox _deviceBox = new();
     private Button _scanButton = new();
     private Button _connectButton = new();
@@ -61,6 +65,11 @@ public sealed class MainWindow : Window
     private TextBlock _musicSensitivityLabel = Ui.MutedText("");
     private Slider _musicSensitivity = new();
     private StackPanel _musicColors = new();
+    private Button _fireworksButton = new();
+    private Border _fireworksSwatch = new();
+    private TextBlock _fireworksNote = Ui.MutedText("");
+    private Border _scenesCard = new();
+    private StackPanel _scenes = new();
     private TextBlock _boostLabel = Ui.MutedText("");
     private TextBlock _notice = Ui.MutedText("");
 
@@ -75,7 +84,7 @@ public sealed class MainWindow : Window
     {
         _store = store;
         _settings = settings;
-        _strip = new StripController(_ble);
+        _strip = new StripController(_hub);
         _color = RgbColor.TryParseHex(settings.ColorHex, out var c) ? c : new RgbColor(102, 204, 255);
 
         Title = "Beetle";
@@ -84,14 +93,16 @@ public sealed class MainWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Chrome.Extend(this);
 
-        _ble.ConnectionChanged += connected => Dispatcher.UIThread.Post(() =>
+        _hub.ConnectionChanged += connected => Dispatcher.UIThread.Post(() =>
         {
-            if (!connected && _ambient is { IsRunning: true }) StopAmbient();
-            if (!connected && _rainbow is { IsRunning: true }) StopRainbow();
-            if (!connected && _music is { IsRunning: true }) StopMusic();
+            if (!connected) StopEffects();
             UpdateConnectionUi();
-            Notice(connected ? $"Connected to {_ble.ConnectedName}." : "Disconnected.");
+            if (connected) Notice($"Connected to {StripName}.");
+            else if (_leaving) Notice("Disconnected.");
+            else Notice("The strip stopped answering. Check that it has power, then scan again.", true);
         });
+        _hub.StateReported += state => Dispatcher.UIThread.Post(() => ShowReported(state));
+        _hub.Refused += message => Dispatcher.UIThread.Post(() => { StopEffects(); Notice(message, true); });
         Themes.Changed += Rebuild;
 
         Rebuild();
@@ -124,13 +135,14 @@ public sealed class MainWindow : Window
 
     /// <summary>Raised on the UI thread whenever connection, power or ambient state changes.</summary>
     public event Action? StateChanged;
-    public bool IsConnected => _ble.IsConnected;
+    public bool IsConnected => _hub.IsConnected;
     public bool IsStripOn => _strip.IsOn;
     public bool IsAmbientRunning => _ambient is { IsRunning: true };
     public bool IsRainbowRunning => _rainbow is { IsRunning: true };
     public bool IsMusicRunning => _music is { IsRunning: true };
-    private bool AnyEffectRunning => IsAmbientRunning || IsRainbowRunning || IsMusicRunning;
-    public string? StripName => _ble.ConnectedName;
+    public bool IsFireworksRunning => _fireworks is { IsRunning: true };
+    private bool AnyEffectRunning => IsAmbientRunning || IsRainbowRunning || IsMusicRunning || IsFireworksRunning;
+    public string? StripName => _hub.IsConnected ? _hub.Connected?.Name : null;
 
     public void ShowFromTray()
     {
@@ -144,6 +156,8 @@ public sealed class MainWindow : Window
     public void ToggleRainbowFromTray() => ToggleRainbow();
 
     public void ToggleMusicFromTray() => ToggleMusic();
+
+    public void ToggleFireworksFromTray() => ToggleFireworks();
 
     public Task TogglePowerFromTray() => SetPower(!_strip.IsOn);
 
@@ -187,11 +201,12 @@ public sealed class MainWindow : Window
     {
         var theme = Ui.Button($"Theme: {Themes.Current.Name}", CycleTheme, "link");
         ToolTip.SetTip(theme, "Switch theme");
+        _stripDetail = Ui.MutedText("", 12);
         var header = Ui.Between(
-            Ui.Stack(4, Ui.Text("Your strip", 22, p => p.TextBright, FontWeight.SemiBold), Ui.MutedText("ELK-BLEDOM over Bluetooth LE", 12)),
+            Ui.Stack(4, Ui.Text("Your strip", 22, p => p.TextBright, FontWeight.SemiBold), _stripDetail),
             theme);
 
-        var body = Ui.Stack(15, header, ConnectionCard(), PowerCard(), ColorCard(), BrightnessCard(), AmbientCard(), RainbowCard(), MusicCard(), Footer());
+        var body = Ui.Stack(15, header, ConnectionCard(), PowerCard(), ColorCard(), BrightnessCard(), ScenesCard(), AmbientCard(), RainbowCard(), MusicCard(), FireworksCard(), Footer());
         body.Margin = new Thickness(22, 18, 22, 24);
 
         UpdateConnectionUi();
@@ -211,12 +226,12 @@ public sealed class MainWindow : Window
             PlaceholderText = "No strips found yet",
             ItemsSource = _devices,
             SelectedItem = _selected,
-            ItemTemplate = new FuncDataTemplate<BleDeviceInfo>((d, _) =>
+            ItemTemplate = new FuncDataTemplate<StripDevice>((d, _) =>
                 // No recycling: the text is set at build time, so a recycled block would keep showing
                 // whatever it was first built for (the empty "nothing selected" item).
-                new TextBlock { Text = d is null ? "" : d.Paired ? d.Name : $"{d.Name}  (new)", VerticalAlignment = VerticalAlignment.Center }, false),
+                new TextBlock { Text = d is null ? "" : d.Key is not null ? d.Name : $"{d.Name}  (new)", VerticalAlignment = VerticalAlignment.Center }, false),
         };
-        _deviceBox.SelectionChanged += (_, _) => { _selected = _deviceBox.SelectedItem as BleDeviceInfo; UpdateConnectionUi(); };
+        _deviceBox.SelectionChanged += (_, _) => { _selected = _deviceBox.SelectedItem as StripDevice; UpdateConnectionUi(); };
         _scanButton = Ui.AsyncButton("Scan", () => ScanAsync(autoConnect: false));
         _connectButton = Ui.AsyncButton("Connect", ToggleConnect, "primary");
 
@@ -273,6 +288,57 @@ public sealed class MainWindow : Window
         return Ui.Card(Ui.Stack(10,
             Ui.Between(Ui.Text("Brightness", 14, weight: FontWeight.SemiBold), _brightnessLabel),
             _brightness));
+    }
+
+    // Shown only for a strip that stores scenes of its own. It plays them by itself, so they carry on
+    // after Beetle quits, and they need no swatch: Beetle doesn't know which colours they show.
+    private Control ScenesCard()
+    {
+        _scenes = Ui.Stack(8);
+        _scenesCard = Ui.Card(Ui.Stack(13,
+            Ui.Text("Scenes", 14, weight: FontWeight.SemiBold),
+            Ui.MutedText("Built into the strip, which plays them by itself, even after you quit Beetle.", 11),
+            _scenes));
+        BuildScenes();
+        return _scenesCard;
+    }
+
+    private void BuildScenes()
+    {
+        _scenes.Children.Clear();
+        foreach (var (title, white) in new[] { ("M O O D", false), ("W H I T E", true) })
+        {
+            var chips = new WrapPanel { Orientation = Orientation.Horizontal };
+            foreach (var scene in _hub.Scenes.Where(s => s.IsWhite == white))
+                chips.Children.Add(RegionChip(scene.Name, _strip.IsOn && !AnyEffectRunning && _strip.Scene == scene, () => _ = PlayScene(scene)));
+            _scenes.Children.Add(Ui.MutedText(title, 9));
+            _scenes.Children.Add(chips);
+        }
+        _shownScene = SceneInUse;
+    }
+
+    private StripScene? _shownScene;
+    private StripScene? SceneInUse => _strip.IsOn && !AnyEffectRunning ? _strip.Scene : null;
+
+    private async Task PlayScene(StripScene scene)
+    {
+        if (!_hub.IsConnected) return;
+        StopEffects();
+        try { await _strip.PlaySceneAsync(scene); Notice($"Playing {scene.Name}."); }
+        catch (Exception e) { Notice(e.Message, true); }
+        UpdatePowerUi();
+    }
+
+    private Control FireworksCard()
+    {
+        _fireworksSwatch = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), BorderBrush = Ui.Line, Background = Themes.Brush(p => p.Field) };
+        _fireworksNote = Ui.MutedText("", 11);
+        _fireworksButton = Ui.Button("Start fireworks", ToggleFireworks, "primary");
+        _fireworksButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+        return Ui.Card(Ui.Stack(13,
+            Ui.Between(Ui.Text("Fireworks", 14, weight: FontWeight.SemiBold), _fireworksSwatch),
+            _fireworksNote,
+            _fireworksButton));
     }
 
     private Control AmbientCard()
@@ -518,19 +584,19 @@ public sealed class MainWindow : Window
 
     private async Task ScanAsync(bool autoConnect)
     {
-        if (_scanning || _ble.IsConnected) return;
+        if (_scanning || _hub.IsConnected) return;
         _scanning = true; UpdateConnectionUi(); Notice("Scanning for strips…");
         try
         {
-            _devices = await BleStrip.ScanAsync(TimeSpan.FromSeconds(4));
+            _devices = await StripHub.ScanAsync(autoConnect ? _settings.LastDeviceId : null);
             _deviceBox.ItemsSource = _devices;
             var lastName = _settings.LastDeviceName?.Trim();
-            var remembered = _devices.FirstOrDefault(d => d.Id is not null && d.Id == _settings.LastDeviceId)
+            var remembered = _devices.FirstOrDefault(d => d.Key is not null && d.Key == _settings.LastDeviceId)
                              ?? _devices.FirstOrDefault(d => lastName is not null && d.Name == lastName);
             _selected = remembered ?? _devices.FirstOrDefault();
             _deviceBox.SelectedItem = _selected;
             Notice(_devices.Count == 0
-                ? "No strips found. Make sure the strip is powered and not connected to its phone app (it hides while connected), then scan again."
+                ? "No strips found. Make sure the strip has power. A WiZ strip must be on the same network as this PC; an ELK-BLEDOM hides while its phone app is connected."
                 : $"Found {_devices.Count} strip{(_devices.Count == 1 ? "" : "s")}.");
             // Only reconnect on launch to the strip used last time, never to whichever one is nearby.
             if (autoConnect && remembered is not null)
@@ -542,19 +608,22 @@ public sealed class MainWindow : Window
 
     private async Task ToggleConnect()
     {
-        if (_ble.IsConnected) await _ble.DisconnectAsync();
-        else await ConnectAsync();
+        if (!_hub.IsConnected) { await ConnectAsync(); return; }
+        _leaving = true;
+        StopEffects();
+        await _hub.DisconnectAsync();
     }
 
     private async Task ConnectAsync()
     {
         if (_selected is null) return;
+        _leaving = false;
         Notice($"Connecting to {_selected.Name}…");
         _connectButton.IsEnabled = false;
         try
         {
-            await _ble.ConnectAsync(_selected);
-            _settings.LastDeviceId = _selected.Id;
+            await _hub.ConnectAsync(_selected);
+            _settings.LastDeviceId = _selected.Key;
             _settings.LastDeviceName = _selected.Name;
             Save();
             // ConnectionChanged updates the rest of the UI.
@@ -564,7 +633,8 @@ public sealed class MainWindow : Window
 
     private async Task SetPower(bool on)
     {
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected) return;
+        if (!on) StopEffects(); // a running effect would turn the strip straight back on
         try { await _strip.PowerAsync(on); UpdatePowerUi(); Notice(on ? "Strip on." : "Strip off."); }
         catch (Exception e) { Notice(e.Message, true); }
     }
@@ -591,7 +661,7 @@ public sealed class MainWindow : Window
 
     private async Task SendColor(RgbColor color, bool committed)
     {
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected) return;
         var now = DateTime.UtcNow;
         if (!committed && (now - _lastColorSend).TotalMilliseconds < 90) return;
         _lastColorSend = now;
@@ -604,7 +674,7 @@ public sealed class MainWindow : Window
         var percent = (int)Math.Round(value);
         _brightnessLabel.Text = $"{percent}%";
         _settings.Brightness = percent;
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected || _showingReported) return;
         var now = DateTime.UtcNow;
         if ((now - _lastBrightnessSend).TotalMilliseconds < 90) return;
         _lastBrightnessSend = now;
@@ -620,7 +690,7 @@ public sealed class MainWindow : Window
 
     private void StartAmbient()
     {
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected) return;
         StopOtherEffects(keep: "ambient");
         _sampler ??= new ScreenSampler();
         _sampler.Region = _settings.Region;
@@ -650,7 +720,7 @@ public sealed class MainWindow : Window
 
     private void StartRainbow()
     {
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected) return;
         StopOtherEffects(keep: "rainbow");
         _rainbow = new RainbowController(_strip) { CycleSeconds = _settings.RainbowCycleSeconds };
         _rainbow.Sampled += color => QueuePreview(() => _rainbowSwatch, color);
@@ -677,7 +747,7 @@ public sealed class MainWindow : Window
 
     private void StartMusic()
     {
-        if (!_ble.IsConnected) return;
+        if (!_hub.IsConnected) return;
         StopOtherEffects(keep: "music");
         _audio ??= new LoopbackAudioSource();
         var music = new MusicController(_strip, _audio) { Sensitivity = _settings.MusicSensitivity / 100d, Palette = _settings.MusicColors };
@@ -704,12 +774,45 @@ public sealed class MainWindow : Window
         Notice("Music mode off.");
     }
 
-    // Ambient, rainbow and music each drive the strip on their own; only one runs at a time.
+    private void ToggleFireworks()
+    {
+        if (!IsFireworksRunning) { StartFireworks(); return; }
+        StopFireworks();
+        // It may have stopped in the dark between two shells; go back to the picked colour.
+        ShowColor(_color);
+        _ = SendColor(_color, committed: true);
+    }
+
+    private void StartFireworks()
+    {
+        if (!_hub.IsConnected) return;
+        StopOtherEffects(keep: "fireworks");
+        _fireworks = new FireworksController(_strip);
+        _fireworks.Sampled += color => QueuePreview(() => _fireworksSwatch, color);
+        _fireworks.Faulted += error => Dispatcher.UIThread.Post(() => { StopFireworks(); Notice(error.Message, true); });
+        _fireworks.Start();
+        UpdatePowerUi();
+        UpdateAmbientUi();
+        Notice("Fireworks on.");
+    }
+
+    private void StopFireworks()
+    {
+        _fireworks?.Stop();
+        _fireworks = null;
+        UpdateAmbientUi();
+        Notice("Fireworks off.");
+    }
+
+    private void StopEffects() => StopOtherEffects(keep: "");
+
+    // Each effect drives the strip on its own; only one runs at a time.
     private void StopOtherEffects(string keep)
     {
         if (keep != "ambient" && IsAmbientRunning) StopAmbient();
         if (keep != "rainbow" && IsRainbowRunning) StopRainbow();
         if (keep != "music" && IsMusicRunning) StopMusic();
+        if (keep != "fireworks" && IsFireworksRunning) StopFireworks();
     }
 
     private void CycleTheme()
@@ -767,11 +870,27 @@ public sealed class MainWindow : Window
         ShowColor(update.Color);
     }
 
+    /// <summary>Follows what the strip says about itself: its state on connecting, and changes made in its phone app.</summary>
+    private void ShowReported(StripState state)
+    {
+        if (!_hub.IsConnected || AnyEffectRunning) return;
+        _strip.Adopt(state);
+        if (state.Brightness is { } percent && !_brightness.IsPointerOver && (int)Math.Round(_brightness.Value) != percent)
+        {
+            _showingReported = true;
+            try { _brightness.Value = percent; } finally { _showingReported = false; }
+        }
+        UpdatePowerUi();
+    }
+
     private void UpdateConnectionUi()
     {
-        var connected = _ble.IsConnected;
+        var connected = _hub.IsConnected;
+        _stripDetail.Text = connected ? _hub.Connected?.Description : "Philips WiZ or ELK-BLEDOM";
+        _scenesCard.IsVisible = connected && _hub.Scenes.Count > 0;
+        BuildScenes();
         _statusDot.Fill = Themes.Brush(connected ? p => p.Accent : p => p.AccentIdle);
-        _statusText.Text = connected ? $"Connected · {_ble.ConnectedName}" : _scanning ? "Scanning…" : "Not connected";
+        _statusText.Text = connected ? $"Connected · {StripName}" : _scanning ? "Scanning…" : "Not connected";
         _connectButton.Content = connected ? "Disconnect" : "Connect";
         _connectButton.Classes.Set("primary", !connected);
         _connectButton.Classes.Set("danger", connected);
@@ -783,6 +902,7 @@ public sealed class MainWindow : Window
         _ambientButton.IsEnabled = connected;
         _rainbowButton.IsEnabled = connected;
         _musicButton.IsEnabled = connected;
+        _fireworksButton.IsEnabled = connected;
         _colorControls.IsEnabled = connected && !AnyEffectRunning;
         StateChanged?.Invoke();
     }
@@ -792,6 +912,7 @@ public sealed class MainWindow : Window
         var on = _strip.IsOn;
         _onButton.Classes.Set("primary", on);
         _offButton.Classes.Set("primary", !on);
+        if (_shownScene != SceneInUse) BuildScenes();
         StateChanged?.Invoke();
     }
 
@@ -816,7 +937,7 @@ public sealed class MainWindow : Window
             (false, AmbientColorMode.Vivid) => $"Continuously matches the strip to the most vivid colour in {area}, ignoring black, white and greys.",
             (false, _) => $"Continuously matches the strip to the average colour of {area}.",
         };
-        // Rainbow and music share this refresh: every effect pauses the colour picker and they exclude each other.
+        // The other effects share this refresh: every effect pauses the colour picker and they exclude each other.
         var rainbow = IsRainbowRunning;
         _rainbowButton.Content = rainbow ? "Stop rainbow" : "Start rainbow";
         _rainbowButton.Classes.Set("primary", !rainbow);
@@ -838,7 +959,15 @@ public sealed class MainWindow : Window
         _musicNote.Text = music
             ? $"Reacting to what your PC is playing: loudness sets the brightness, {onBeat}."
             : $"Reacts to whatever your PC is playing, music, video or games. Brightness follows loudness; {onBeat}.";
-        _colorControls.IsEnabled = _ble.IsConnected && !AnyEffectRunning;
+        var fireworks = IsFireworksRunning;
+        _fireworksButton.Content = fireworks ? "Stop fireworks" : "Start fireworks";
+        _fireworksButton.Classes.Set("primary", !fireworks);
+        _fireworksButton.Classes.Set("danger", fireworks);
+        _fireworksNote.Text = fireworks
+            ? "Bursting one colour at a time. The colour picker is paused while this runs."
+            : "A bright burst, a crackling fade, then the next colour.";
+        _colorControls.IsEnabled = _hub.IsConnected && !AnyEffectRunning;
+        if (_shownScene != SceneInUse) BuildScenes();
         StateChanged?.Invoke();
     }
 
@@ -857,11 +986,12 @@ public sealed class MainWindow : Window
         _ambient?.Stop();
         _rainbow?.Stop();
         _music?.Stop();
+        _fireworks?.Stop();
         _audio?.Dispose();
         _sampler?.Dispose();
         Themes.Changed -= Rebuild;
         _settings.ColorHex = _color.ToHex();
         Save();
-        _ble.Dispose();
+        _hub.Dispose();
     }
 }

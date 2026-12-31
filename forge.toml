@@ -1,6 +1,6 @@
 [app]
 name = "Beetle"
-version = "0.1.4"
+version = "0.1.5"
 id = "com.fezcode.beetle"
 icon = "Beetle.Desktop/Assets/beetle.ico"
 
@@ -23,7 +23,7 @@ settings_dirs = ["${LOCALAPPDATA}/Fezcode/Beetle"]
 [[steps]]
 type = "welcome"
 title = "${app.name} ${app.version}"
-body = "This wizard will install Beetle ${app.version} on your computer.\n\nControl an ELK-BLEDOM Bluetooth LED strip: colour, brightness, and an ambient mode that follows your screen.\n\nBeetle runs on the .NET 10 runtime. If it is not installed, Windows offers to download it the first time Beetle starts.\n\nClick Next to continue."
+body = "This wizard will install Beetle ${app.version} on your computer.\n\nControl a Philips WiZ or ELK-BLEDOM LED strip: colour, brightness, scenes, and an ambient mode that follows your screen.\n\nBeetle runs on the .NET 10 runtime. If it is not installed, Windows offers to download it the first time Beetle starts.\n\nClick Next to continue."
 
 [[steps]]
 type = "license"

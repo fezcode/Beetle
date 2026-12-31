@@ -2,7 +2,7 @@
 
 # Beetle
 
-Control an ELK-BLEDOM Bluetooth LED strip from Windows. Turn it on and off, pick a colour,
+Control a Philips WiZ or ELK-BLEDOM LED strip from Windows. Turn it on and off, pick a colour,
 set the brightness, and run an ambient mode that keeps the strip in tune with your screen.
 
 Built with C# / .NET 10 / Avalonia 12, in the same code-first, dark-and-accented style as the
@@ -16,8 +16,8 @@ other Fezcode apps. No cloud, no account, no background service: just the app an
 
 ## Features
 
-- **Connect** to an ELK-BLEDOM strip over Bluetooth LE. The strip does not pair with Windows;
-  Beetle finds it from its live advertisement and reconnects to it on launch.
+- **Connect** to a **Philips WiZ** strip over your local network, with no cloud involved, or to an
+  **ELK-BLEDOM** over Bluetooth LE. One scan finds both, and Beetle reconnects to the last one on launch.
 - **Power** the strip on and off.
 - **Colour**: a saturation/value square, a hue strip, a hex field and twelve presets. The colour
   streams to the strip as you drag.
@@ -43,10 +43,13 @@ other Fezcode apps. No cloud, no account, no background service: just the app an
   - **Beat colours**: pick colours from the swatches (or add the Color card's current colour) and
     each beat jumps to the next one in the order you picked them, holding it until the next beat.
     Red, white and blue, say, instead of the whole wheel. **All colours** goes back to the wheel.
-- Ambient, rainbow and music mode take turns: starting one stops the others.
+- **Fireworks**: a bright burst, a crackling fade, then the next colour.
+- **Scenes** (WiZ only): play the scenes built into the strip, such as Fireplace, Party or Ocean. The
+  strip runs them by itself, so they carry on after you quit Beetle.
+- Ambient, rainbow, music and fireworks take turns: starting one stops the others.
 - **Lives in the tray.** Closing the window keeps Beetle running, ambient mode included. Click
   the tray icon to bring it back, or right-click it to turn the strip on or off, start or stop
-  ambient, rainbow or music mode, or quit. Launching Beetle again shows the copy that is already running.
+  an effect, or quit. Launching Beetle again shows the copy that is already running.
 - **Two themes**, Carapace and Scarab. Beetle remembers your strip, colour, brightness, sample
   area, boost and theme.
 
@@ -56,7 +59,7 @@ other Fezcode apps. No cloud, no account, no background service: just the app an
 
 ## Install
 
-Run `Beetle-Setup-0.1.4.exe`, attached to the [GitHub releases](https://github.com/fezcode/Beetle/releases).
+Run `Beetle-Setup-0.1.5.exe`, attached to the [GitHub releases](https://github.com/fezcode/Beetle/releases).
 It installs per user, offers Desktop and Start Menu shortcuts, and keeps your settings when you
 uninstall. Beetle is also listed in [Airlift](https://github.com/fezcode/Airlift).
 
@@ -66,8 +69,13 @@ Beetle starts.
 
 ## Use
 
-1. Power the strip and make sure its phone app is not connected to it: an ELK-BLEDOM stops
-   advertising while anything is connected, which hides it from scans.
+1. Get the strip ready.
+   - **WiZ**: set it up in the WiZ app on the same network as this PC (the PC can be on a cable). If
+     Beetle says the strip refused a command, open **Settings > Security > Allow Local** in the WiZ app
+     and choose **Allow all controls**; unplug the strip for 10 seconds if that isn't enough. This lets
+     any device on your network control your WiZ lights.
+   - **ELK-BLEDOM**: power it and make sure its phone app is not connected to it: it stops
+     advertising while anything is connected, which hides it from scans.
 2. Open Beetle and press **Scan**, then **Connect**.
 3. Use **Power**, **Color** and **Brightness**, or press **Start ambient**. The colour picker
    pauses while ambient mode runs.
@@ -89,7 +97,7 @@ Requires the .NET 10 SDK on Windows.
 .\build.ps1 -Run              # build and launch
 .\build.ps1 -Test             # build and run the tests
 .\build.ps1 -Test -Publish    # tests, then a framework-dependent dist/win-x64/desktop
-.\build-installer.ps1 -SkipBuild   # package dist/installer/Beetle-Setup-0.1.4.exe with Forge
+.\build-installer.ps1 -SkipBuild   # package dist/installer/Beetle-Setup-0.1.5.exe with Forge
 .\version.ps1                 # check the version is consistent everywhere
 ```
 
@@ -98,10 +106,16 @@ See [AGENTS.md](AGENTS.md) for the full release flow.
 
 ## How it works
 
-- **Bluetooth.** `Beetle.Core` talks to the strip through Windows' built-in Bluetooth LE stack
+- **Drivers.** Effects talk to `StripController`, which passes each request to the connected strip's
+  driver (`ILedStrip`): `WizStrip` or `ElkStrip`. `StripHub` scans for both kinds and picks the driver.
+- **WiZ.** `WizStrip` sends small JSON messages over UDP port 38899. Colours are streamed without
+  waiting for each reply, and only the newest is sent again if the strip doesn't confirm it. A poll
+  every few seconds notices a strip that has gone away. WiZ publishes no protocol; `WizProtocol.cs`
+  follows [pywizlight](https://github.com/sbidy/pywizlight) and measurements on a real strip.
+- **Bluetooth.** `Beetle.Core` talks to an ELK-BLEDOM through Windows' built-in Bluetooth LE stack
   (the WinRT `Windows.Devices.Bluetooth` APIs). It writes to GATT characteristic `fff3` under
   service `fff0`, without response, which is the channel the strip expects.
-- **Protocol.** Commands are the 9-byte ELK-BLEDOM frames, `7E ... EF`, in `LedCommands.cs`. The
+- **ELK-BLEDOM protocol.** Commands are the 9-byte ELK-BLEDOM frames, `7E ... EF`, in `LedCommands.cs`. The
   vendor publishes no protocol; these come from community reverse-engineering, so a frame that
   misbehaves on a particular unit is a one-line change there.
 - **Ambient.** `ScreenSampler` shrinks the chosen area of the primary monitor to a 128x72 image and
@@ -121,14 +135,16 @@ See [AGENTS.md](AGENTS.md) for the full release flow.
 
 | Project | Contents |
 |---|---|
-| `Beetle.Core` | Colour maths, selective colour analysis, music analysis and audio capture, command frames, Bluetooth transport, screen sampler, controllers, settings. No UI dependency. |
+| `Beetle.Core` | Colour maths, selective colour analysis, music analysis and audio capture, strip drivers (WiZ, ELK-BLEDOM), screen sampler, controllers, settings. No UI dependency. |
 | `Beetle.Desktop` | The Avalonia app: theme, UI helpers, window chrome, colour picker, area picker, tray icon, main window. |
-| `Beetle.Tests` | xUnit tests for frame encoding, colour maths, boost, selective analysis, music analysis, rainbow, sample areas and controller behaviour. |
+| `Beetle.Tests` | xUnit tests for frame encoding, the WiZ driver (against a simulated light), fireworks, colour maths, boost, selective analysis, music analysis, rainbow, sample areas and controller behaviour. |
 
 ## Limits
 
 - Windows only. Avalonia is cross-platform; Bluetooth and the screen grab are not.
 - Ambient mode samples the primary monitor.
+- Beetle shows one colour on the whole strip, on RGBIC strips too.
+- A WiZ strip goes no dimmer than 10%.
 - Brightness is sent as 0 to 100. Some ELK-BLEDOM variants expect another scale; if yours ignores
   it, adjust `LedCommands.Brightness`.
 

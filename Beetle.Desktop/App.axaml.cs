@@ -47,11 +47,13 @@ public sealed partial class App : Application
         rainbow.Click += (_, _) => window.ToggleRainbowFromTray();
         var music = new NativeMenuItem("Start music");
         music.Click += (_, _) => window.ToggleMusicFromTray();
+        var fireworks = new NativeMenuItem("Start fireworks");
+        fireworks.Click += (_, _) => window.ToggleFireworksFromTray();
         var quit = new NativeMenuItem("Quit Beetle");
         quit.Click += (_, _) => window.Quit();
 
         var menu = new NativeMenu();
-        foreach (var item in new NativeMenuItemBase[] { show, new NativeMenuItemSeparator(), power, ambient, rainbow, music, new NativeMenuItemSeparator(), quit })
+        foreach (var item in new NativeMenuItemBase[] { show, new NativeMenuItemSeparator(), power, ambient, rainbow, music, fireworks, new NativeMenuItemSeparator(), quit })
             menu.Items.Add(item);
 
         using var icon = AssetLoader.Open(new Uri("avares://Beetle/Assets/beetle.ico"));
@@ -70,10 +72,13 @@ public sealed partial class App : Application
             rainbow.IsEnabled = connected;
             music.Header = window.IsMusicRunning ? "Stop music" : "Start music";
             music.IsEnabled = connected;
+            fireworks.Header = window.IsFireworksRunning ? "Stop fireworks" : "Start fireworks";
+            fireworks.IsEnabled = connected;
             tray.ToolTipText = !connected ? "Beetle · not connected"
                 : window.IsAmbientRunning ? $"Beetle · {window.StripName} · ambient on"
                 : window.IsRainbowRunning ? $"Beetle · {window.StripName} · rainbow on"
                 : window.IsMusicRunning ? $"Beetle · {window.StripName} · music on"
+                : window.IsFireworksRunning ? $"Beetle · {window.StripName} · fireworks on"
                 : $"Beetle · {window.StripName}";
         }
         window.StateChanged += Sync;
@@ -82,7 +87,7 @@ public sealed partial class App : Application
     }
 
     // A second launch (see Program) signals this event instead of starting another copy, which would
-    // fight this one for the strip's single Bluetooth connection. Show the window that is already here.
+    // fight this one for the strip. Show the window that is already here.
     private static void ListenForSecondLaunch(MainWindow window)
     {
         var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSignalName);

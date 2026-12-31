@@ -2,10 +2,10 @@
 
 ## Scope and defaults
 
-This repository is Beetle by Fezcode, a Windows app that controls an ELK-BLEDOM
-Bluetooth LE RGB LED strip, built on C# / .NET 10 / Avalonia 12. A shared
-`Beetle.Core` library holds the colour maths, the strip's command frames, the
-WinRT Bluetooth transport, the screen sampler (DXGI, with a GDI fallback) and the controllers;
+This repository is Beetle by Fezcode, a Windows app that controls a Philips WiZ
+(local network) or ELK-BLEDOM (Bluetooth LE) RGB LED strip, built on C# / .NET 10 / Avalonia 12. A shared
+`Beetle.Core` library holds the colour maths, the strip drivers
+(WiZ over UDP, ELK-BLEDOM over WinRT Bluetooth), the screen sampler (DXGI, with a GDI fallback) and the controllers;
 `Beetle.Desktop` is the GUI; `Beetle.Tests` covers the pure logic. There is no
 CLI. Beetle is Windows-only: Bluetooth and the screen grab use Windows APIs.
 
@@ -121,7 +121,18 @@ These flows are adapted from Airlift's and clockt's `AGENTS.md`.
 
 ## Beetle specifics
 
-- The strip's command frames live in `Beetle.Core/LedCommands.cs` and are the
+- Effects never know which strip is connected. They go through `StripController` to an `ILedStrip` driver:
+  `WizStrip`, or `ElkStrip` on top of `BleStrip`. `StripHub` scans for both and connects one at a time.
+- The only strip on hand is a WiZ one (module `ESP25_MHORGB_01`, firmware 1.33.0). The ELK-BLEDOM died, so
+  its driver can only be checked by the automated tests; say so when changing it.
+- WiZ facts measured on that strip, in `Beetle.Core/WizProtocol.cs`: never send 0,0,0 (it is refused, or with
+  `dimming` jumps to a scene); `dimming` stops at 10; replies echo the request `id`; -32602 on `setPilot` while
+  reads work means the WiZ app only allows verified controls. Per-section colour (`elm` steps with sceneId 258)
+  is refused by 1.33.0 and reported to work from 1.38.0; check the firmware before trying again.
+- `WizStrip.SetColorAsync` does not wait for the reply, which would halve the update rate. Only the newest
+  colour is sent again when unconfirmed, and never after a later power or scene command.
+- Fireworks bursts stay at least 1.2 s apart, for photosensitive viewers; a test holds that.
+- The ELK-BLEDOM's command frames live in `Beetle.Core/LedCommands.cs` and are the
   single source of truth; they come from community reverse-engineering of the
   ELK-BLEDOM, not vendor documentation.
 - An ELK-BLEDOM stops advertising while anything holds a connection, and it does
@@ -165,7 +176,7 @@ These flows are adapted from Airlift's and clockt's `AGENTS.md`.
   so tests drive it with synthetic audio; its bass average rises fast (0.1 s) and
   falls slowly (0.5 s) so a held sound is one beat while kicks each register.
   Windows delivers no loopback data during silence, so the analyzer treats 200 ms
-  without samples as silence. Ambient, rainbow and music are mutually exclusive
+  without samples as silence. Ambient, rainbow, music and fireworks are mutually exclusive
   (`StopOtherEffects`), and any of them pauses the manual colour picker.
 - Music mode's beat colours (`MusicController.Palette`, saved as hex in
   `MusicPalette`, in the order picked) replace the hue wheel: each beat steps to
@@ -180,7 +191,7 @@ These flows are adapted from Airlift's and clockt's `AGENTS.md`.
   closing the window hides it and keeps the strip and ambient mode running. Only the
   tray's Quit, or an OS/application shutdown, runs the real shutdown (stop ambient,
   save settings, release the strip). A named mutex keeps one instance per session,
-  because the strip accepts a single Bluetooth connection; a second launch signals the
+  because two copies would fight over the strip (an ELK-BLEDOM accepts a single connection); a second launch signals the
   running copy to show its window and exits.
 - Colour belongs to a palette role, never a literal. `Beetle.Desktop/Theme.cs`
   holds one `Palette` per theme; XAML reads `{DynamicResource Beetle.<Role>}` and
